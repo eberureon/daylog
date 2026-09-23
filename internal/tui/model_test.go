@@ -71,3 +71,50 @@ func TestTodayTaskItemsCreatesSections(t *testing.T) {
 		}
 	}
 }
+
+func TestItemDescriptionIncludesTags(t *testing.T) {
+	task := item{task: &domain.Task{
+		Status:  domain.TaskOpen,
+		Project: "work",
+		Tags:    []string{"urgent", "backend"},
+	}}
+	if got, want := task.Description(), "open  ·  project: work  ·  tags: urgent, backend"; got != want {
+		t.Fatalf("task description = %q, want %q", got, want)
+	}
+
+	journal := item{journal: &domain.JournalEntry{
+		Project: "work",
+		Tags:    []string{"notes"},
+	}}
+	if got, want := journal.Description(), "journal  ·  project: work  ·  tags: notes"; got != want {
+		t.Fatalf("journal description = %q, want %q", got, want)
+	}
+}
+
+func TestSearchTermsUseCaseInsensitiveSubstringAndSemantics(t *testing.T) {
+	terms := parseSearchTerms("project:Work tag:urgent backend")
+	if !itemMatchesSearch(item{task: &domain.Task{
+		Description: "Fix backend issue",
+		Project:     "Work planning",
+		Tags:        []string{"Urgent"},
+	}}, terms) {
+		t.Fatal("expected task to match qualified and general terms")
+	}
+	if itemMatchesSearch(item{task: &domain.Task{
+		Description: "Fix backend issue",
+		Project:     "Home",
+		Tags:        []string{"Urgent"},
+	}}, terms) {
+		t.Fatal("expected project qualifier to reject task")
+	}
+}
+
+func TestStrictFilterDoesNotUseFuzzyMatching(t *testing.T) {
+	targets := []string{"Fix backend\x00Work\x00urgent", "Fix issue\x00Home\x00notes"}
+	if got := strictFilter("bkend", targets); len(got) != 0 {
+		t.Fatalf("got %d fuzzy matches, want none", len(got))
+	}
+	if got := strictFilter("project:work tag:urgent", targets); len(got) != 1 || got[0].Index != 0 {
+		t.Fatalf("got %#v, want only first target", got)
+	}
+}

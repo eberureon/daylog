@@ -60,6 +60,7 @@ This document records the agreed product and engineering decisions for future wo
 - Bare `daylog` launches the TUI in a TTY and remains usable with plain output outside a TTY.
 - Vim-style movement has arrow-key fallbacks.
 - Core actions: `a` add, `e` edit, `d` delete, `x` complete, `p` toggle importance, `/` search, `?` help, `q` quit.
+- Search terms match task and journal descriptions, projects, and tags case-insensitively; space-separated terms use AND semantics, and `project:` and `tag:` qualify a term to that metadata.
 - TUI forms preserve entered values and show validation errors inline.
 - CLI output is human-readable by default and supports `--json`.
 

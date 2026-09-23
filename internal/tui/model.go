@@ -31,10 +31,14 @@ type item struct {
 }
 
 func (i item) FilterValue() string {
+	return strings.Join(i.searchFields(), "\x00")
+}
+
+func (i item) searchFields() []string {
 	if i.task != nil {
-		return i.task.Description
+		return append([]string{i.task.Description, i.task.Project}, i.task.Tags...)
 	}
-	return i.journal.Description
+	return append([]string{i.journal.Description, i.journal.Project}, i.journal.Tags...)
 }
 
 func (i item) Title() string {
@@ -71,6 +75,9 @@ func (i item) Description() string {
 		if i.task.Project != "" {
 			parts = append(parts, "project: "+i.task.Project)
 		}
+		if len(i.task.Tags) > 0 {
+			parts = append(parts, "tags: "+strings.Join(i.task.Tags, ", "))
+		}
 		if i.task.DueDate != nil {
 			parts = append(parts, "due: "+i.task.DueDate.Format("2006-01-02"))
 		}
@@ -79,6 +86,9 @@ func (i item) Description() string {
 	parts := []string{"journal"}
 	if i.journal.Project != "" {
 		parts = append(parts, "project: "+i.journal.Project)
+	}
+	if len(i.journal.Tags) > 0 {
+		parts = append(parts, "tags: "+strings.Join(i.journal.Tags, ", "))
 	}
 	return strings.Join(parts, "  ·  ")
 }
@@ -129,7 +139,122 @@ var (
 	taskStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("63"))
 	journalStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("212"))
 	mutedStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("241"))
+	footerStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("252")).Background(lipgloss.Color("235")).Padding(0, 1)
 )
+
+type searchTerm struct {
+	field string
+	value string
+}
+
+func matchesSearch(value string, terms []searchTerm) bool {
+	value = strings.ToLower(value)
+	for _, term := range terms {
+		if !strings.Contains(value, term.value) {
+			return false
+		}
+	}
+	return true
+}
+
+func strictFilter(query string, targets []string) []list.Rank {
+	terms := parseSearchTerms(query)
+	ranks := make([]list.Rank, 0, len(targets))
+	for index, target := range targets {
+		fields := strings.Split(target, "\x00")
+		if len(fields) < 2 {
+			continue
+		}
+		project, tags := fields[1], fields[2:]
+		matched := true
+		for _, term := range terms {
+			switch term.field {
+			case "project":
+				matched = strings.Contains(strings.ToLower(project), term.value)
+			case "tag":
+				matched = false
+				for _, tag := range tags {
+					if strings.Contains(strings.ToLower(tag), term.value) {
+						matched = true
+						break
+					}
+				}
+			default:
+				matched = false
+				for _, field := range fields {
+					if strings.Contains(strings.ToLower(field), term.value) {
+						matched = true
+						break
+					}
+				}
+			}
+			if !matched {
+				break
+			}
+		}
+		if matched {
+			ranks = append(ranks, list.Rank{Index: index})
+		}
+	}
+	return ranks
+}
+
+func parseSearchTerms(query string) []searchTerm {
+	var terms []searchTerm
+	for _, raw := range strings.Fields(strings.ToLower(query)) {
+		field, value, qualified := strings.Cut(raw, ":")
+		if qualified && (field == "project" || field == "tag") && value != "" {
+			terms = append(terms, searchTerm{field: field, value: value})
+			continue
+		}
+		terms = append(terms, searchTerm{value: raw})
+	}
+	return terms
+}
+
+func itemMatchesSearch(i item, terms []searchTerm) bool {
+	if len(terms) == 0 {
+		return true
+	}
+	var project string
+	var tags []string
+	if i.task != nil {
+		project, tags = i.task.Project, i.task.Tags
+	} else if i.journal != nil {
+		project, tags = i.journal.Project, i.journal.Tags
+	}
+	for _, term := range terms {
+		switch term.field {
+		case "project":
+			if !strings.Contains(strings.ToLower(project), term.value) {
+				return false
+			}
+		case "tag":
+			found := false
+			for _, tag := range tags {
+				if strings.Contains(strings.ToLower(tag), term.value) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return false
+			}
+		default:
+			matched := false
+			for _, field := range i.searchFields() {
+				if strings.Contains(strings.ToLower(field), term.value) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				return false
+			}
+		}
+	}
+	return true
+}
 
 func New(a *app.App) Model {
 	delegate := list.NewDefaultDelegate()
@@ -143,6 +268,8 @@ func New(a *app.App) Model {
 	l := list.New(nil, delegate, 0, 0)
 	l.Title = "daylog"
 	l.SetShowStatusBar(true)
+	l.SetShowHelp(false)
+	l.Filter = strictFilter
 	return Model{app: a, list: l}
 }
 
@@ -582,9 +709,18 @@ func (m Model) View() string {
 		}
 		body = lipgloss.JoinHorizontal(lipgloss.Top, lipgloss.NewStyle().Width(m.width*2/3).Render(body), detail)
 	}
-	footer := mutedStyle.Render("a add  e edit  x done  p important  d delete  u restore  R review  ? help  q quit")
+	footerText := "j/k or arrows move  / search  ? help  q quit"
+	if m.width >= 110 {
+		footerText = "j/k or arrows move  / search  a add  e edit  x done  p important  d delete  ? help  q quit"
+	} else if m.width >= 75 {
+		footerText = "j/k move  / search  a add  e edit  x done  p important  d delete  ? help  q quit"
+	}
+	if m.mode == TrashMode && m.width >= 75 {
+		footerText = strings.Replace(footerText, "? help", "u restore  ? help", 1)
+	}
+	footer := footerStyle.Width(m.width).Render(footerText)
 	if m.status != "" {
-		footer += "  " + m.status
+		footer = footerStyle.Width(m.width).Render(footerText + "  " + m.status)
 	}
 	return header + "\n" + body + "\n" + footer
 }
@@ -606,5 +742,5 @@ func (m Model) formView() string {
 }
 
 func (m Model) helpView() string {
-	return lipgloss.NewStyle().Padding(1, 2).Render(fmt.Sprintf("%s\n\n1 Tasks    2 Journal    3 Today    4 Trash\nj/k or arrows  move\na  add    e  edit    x  complete/reopen\np  toggle important    d  delete    u  restore\nr  refresh    ?/Esc  close help    q  quit\n\nCurrent mode: %s", activeStyle.Render("daylog help"), []string{"Tasks", "Journal", "Today", "Trash"}[m.mode]))
+	return lipgloss.NewStyle().Padding(1, 2).Render(fmt.Sprintf("%s\n\n1 Tasks    2 Journal    3 Today    4 Trash\nj/k or arrows  move\na  add    e  edit    x  complete/reopen\np  toggle important    d  delete    u  restore\n/ search descriptions, projects, and tags\nproject:work or tag:urgent  qualified search\nSpace-separated terms use AND; matching is case-insensitive substring\nEnter applies search; Esc clears an applied search\n?/Esc  close help    q  quit\n\nCurrent mode: %s", activeStyle.Render("daylog help"), []string{"Tasks", "Journal", "Today", "Trash"}[m.mode]))
 }
